@@ -7,6 +7,18 @@
 #include <string.h>
 #include <strings.h>
 
+#include "platform.h"
+
+/* 1 if needle appears in s ignoring ASCII case (strcasestr isn't in
+ * Windows' C library). NULL s: 0. */
+static int contains_ci(const char *s, const char *needle) {
+    if (!s) return 0;
+    size_t n = strlen(needle);
+    for (; *s; s++)
+        if (strncasecmp(s, needle, n) == 0) return 1;
+    return 0;
+}
+
 /* ---------- column kinds ---------- */
 
 col_kind row_edit_kind(const char *t, int *approx) {
@@ -73,11 +85,11 @@ int table_info_load(table_info *ti, const db_set *columns, const db_set *rows) {
         ci->kind = row_edit_kind(db_cell(columns, r, 1), &ci->approx);
         ci->nullable = nullable && strcasecmp(nullable, "YES") == 0;
         ci->primary = key && strcmp(key, "PRI") == 0;
-        ci->auto_increment = extra && strcasestr(extra, "auto_increment") != NULL;
+        ci->auto_increment = contains_ci(extra, "auto_increment");
         /* "VIRTUAL GENERATED", "STORED GENERATED", "PERSISTENT"; not MySQL's
          * DEFAULT_GENERATED (an expression default, still writable) */
-        ci->generated = extra && (strcasestr(extra, "VIRTUAL") || strcasestr(extra, "STORED") ||
-                                  strcasestr(extra, "PERSISTENT"));
+        ci->generated = contains_ci(extra, "VIRTUAL") || contains_ci(extra, "STORED") ||
+                        contains_ci(extra, "PERSISTENT");
         if (ci->primary) ti->npk++;
     }
     free(used);
@@ -97,7 +109,7 @@ int row_edit_editable(const table_info *ti, unsigned int col) {
 
 /* ---------- typed values ---------- */
 
-static void set_err(char *err, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void set_err(char *err, size_t n, const char *fmt, ...) PLAT_PRINTF(3, 4);
 static void set_err(char *err, size_t n, const char *fmt, ...) {
     if (!err || !n) return;
     va_list ap;
@@ -166,6 +178,36 @@ static int parse_time(const char **p, int max_hours, int *neg, int *h, int *mi, 
             if (n == 1 || isdigit((unsigned char)**p)) return 0; /* none, or more than 6 */
         }
     }
+    return 1;
+}
+
+static int days_in_month(int y, int m) {
+    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return 29;
+    return days[m - 1];
+}
+
+int row_edit_calendar_value(const char *text, int *year, int *month, int *day,
+                            int *hour, int *minute, int *second) {
+    if (!text) return 0;
+    while (isspace((unsigned char)*text)) text++;
+    const char *p = text;
+    int y, m, d, neg, h = 0, mi = 0, s = 0;
+    char frac[16];
+    if (!parse_date(&p, &y, &m, &d)) return 0;
+    if (*p == ' ' || *p == 'T') {
+        const char *q = p + 1;
+        while (*q == ' ') q++;
+        if (*q) {
+            if (!parse_time(&q, 23, &neg, &h, &mi, &s, frac, sizeof frac)) return 0;
+            p = q;
+        }
+    }
+    while (isspace((unsigned char)*p)) p++;
+    if (*p) return 0;
+    if (y < 1 || m < 1 || d < 1 || d > days_in_month(y, m)) return 0;
+    *year = y; *month = m; *day = d;
+    *hour = h; *minute = mi; *second = s;
     return 1;
 }
 

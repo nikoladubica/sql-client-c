@@ -55,15 +55,31 @@
 #include "export.h"
 #include "export_db.h"
 #include "export_dialog.h"
+#include "grid_copy.h"
 #include "grid_edit.h"
 #include "loading.h"
+#include "platform.h"
 #include "row_edit.h"
+#include "sidebar.h"
 #include "table_menu.h"
 #include "profiles.h"
 #include "tabbar.h"
 #include "tabs.h"
 
 #define GUI_MAX_ROWS 10000 /* rows kept per result set in the grid */
+
+/* What differs in the GUI's text between macOS and Windows. */
+#ifdef _WIN32
+#define KEY_RUN "Ctrl+Enter"
+#define KEY_MULTI_SELECT "Ctrl-click or Shift-click"
+#define SETTINGS_DIR "%APPDATA%\\sqlc"
+#define LOGIN_ENV "USERNAME"
+#else
+#define KEY_RUN "\xE2\x8C\x98\xE2\x86\xA9" /* ⌘↩ */
+#define KEY_MULTI_SELECT "\xE2\x8C\x98-click or \xE2\x87\xA7-click" /* ⌘-click or ⇧-click */
+#define SETTINGS_DIR "~/Library/Application Support/sqlc"
+#define LOGIN_ENV "USER"
+#endif
 #define AI_KEY_FILE "claude-api-key" /* in the config folder, mode 0600 */
 #define AI_SCHEMA_BYTES (200u * 1024) /* schema text sent to Claude, at most about */
 
@@ -76,6 +92,9 @@ typedef struct {
     /* an unsaved new row: cells not typed into yet show "(default)" */
     int pending_row;               /* -1 = none */
     const unsigned char *pending_set;
+    /* a read-only query result's grid, hooked up for copying (else NULL) */
+    uiTable *grid;
+    struct tab *owner;
 } set_model;
 
 static int m_num_columns(uiTableModelHandler *mh, uiTableModel *m) {
@@ -278,6 +297,7 @@ typedef struct tab {
     /* sidebar: list of tables in the current database */
     uiControl *split;        /* sidebar | Query / Structure */
     uiBox *side_box;
+    uiEntry *side_search;    /* filters the list by table name as you type */
     uiTable *side_table;
     set_model *side_model;
     db_outcome side_data;    /* the visible list (1 column) */
@@ -410,7 +430,7 @@ static int quit_if_done(void) {
     return 1;
 }
 
-static void set_status(tab *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void set_status(tab *t, const char *fmt, ...) PLAT_PRINTF(2, 3);
 static void set_status(tab *t, const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -546,6 +566,8 @@ static void clear_edit_state(tab *t) {
 
 static void clear_results(tab *t) {
     clear_edit_state(t);
+    for (size_t i = 0; i < t->nmodels; i++) /* read-only grids: before they go away */
+        if (t->models[i] && t->models[i]->grid) sqlc_grid_detach(t->models[i]->grid);
     if (t->results) {
         uiBoxDelete(t->results_box, 0);
         uiControlDestroy(t->results); /* destroys the grids first ... */
@@ -572,6 +594,7 @@ static uiControl *message_page(const char *text) {
 
 static uiControl *editable_page(tab *t, set_model *sm, const db_outcome *meta,
                                const char *table, const char *query);
+static uiControl *readonly_grid(tab *t, set_model *sm);
 
 /* Takes ownership of out. meta: the columns of `table` (see
  * fetch_table_meta), to make its grid editable; NULL for other results.
@@ -599,7 +622,7 @@ static void show_outcome(tab *t, db_outcome *out, const db_outcome *meta,
             t->models[t->nmodels++] = sm;
             int editable = meta && table && t->shown.nsets == 1 && !t->shown.error;
             pages[p] = editable ? editable_page(t, sm, meta, table, query)
-                                : uiControl(new_grid(sm));
+                                : readonly_grid(t, sm);
         } else {
             char msg[128];
             snprintf(msg, sizeof msg, "Query OK, %llu row%s affected",
@@ -636,8 +659,9 @@ static void on_table_menu_action(table_menu_item item, int row, void *data);
 
 static int is_view(const char *type) { return type && strstr(type, "VIEW") != NULL; }
 
-/* Rebuild the visible table list from tables_raw and the "Hide views" box,
- * selecting the nkeep tables named in keep (those still in the list). */
+/* Rebuild the visible table list from tables_raw, the "Hide views" box and
+ * the search field (names containing its text, any case), selecting the
+ * nkeep tables named in keep (those still in the list). */
 static void rebuild_sidebar_keeping(tab *t, char *const *keep, size_t nkeep) {
     if (t->side_table) {
         uiBoxDelete(t->side_box, uiBoxNumChildren(t->side_box) - 1);
@@ -651,12 +675,13 @@ static void rebuild_sidebar_keeping(tab *t, char *const *keep, size_t nkeep) {
     t->side_index = NULL;
 
     int hide = uiCheckboxChecked(t->hide_views);
+    char *query = uiEntryText(t->side_search);
     const db_set *raw = t->tables_raw.nsets ? &t->tables_raw.sets[0] : NULL;
     size_t n = raw ? raw->nrows : 0;
 
     db_set *s = calloc(1, sizeof *s);
     t->side_index = calloc(n ? n : 1, sizeof *t->side_index);
-    if (!s || !t->side_index) { free(s); return; }
+    if (!s || !t->side_index) { free(s); uiFreeText(query); return; }
     s->has_rows = 1;
     s->ncols = 1;
     s->names = calloc(1, sizeof *s->names);
@@ -667,13 +692,14 @@ static void rebuild_sidebar_keeping(tab *t, char *const *keep, size_t nkeep) {
     for (size_t r = 0; r < n; r++) {
         const char *name = db_cell(raw, r, 0);
         const char *type = db_cell(raw, r, 1);
-        if (!name || (hide && is_view(type))) continue;
+        if (!name || (hide && is_view(type)) || !sidebar_name_matches(name, query)) continue;
         char buf[512];
         snprintf(buf, sizeof buf, is_view(type) ? "%s  (view)" : "%s", name);
         s->cells[s->nrows] = strdup(buf);
         t->side_index[s->nrows] = r;
         s->nrows++;
     }
+    uiFreeText(query);
     t->side_data.sets = s;
     t->side_data.nsets = 1;
 
@@ -748,7 +774,7 @@ static void update_conn_label(tab *t) {
 
 /* Start a loading indicator with a random SQL tip, never the last one shown. */
 static void start_loading_with_tip(uiControl *loading) {
-    app.last_tip = sql_tip_pick(app.last_tip, (unsigned long)arc4random());
+    app.last_tip = sql_tip_pick(app.last_tip, plat_random());
     const char *tip = sql_tip(app.last_tip);
     char buf[SQL_TIP_MAX_LEN + 16];
     snprintf(buf, sizeof buf, "Tip: %s", tip ? tip : "");
@@ -1323,7 +1349,7 @@ static int start_browse(tab *t, const char *name, const char *col, browse_op op,
 static void browse_page(tab *t, unsigned long long offset);
 static void rows_done(tab *t, job *j);
 
-static void show_message_page(tab *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void show_message_page(tab *t, const char *fmt, ...) PLAT_PRINTF(2, 3);
 static void show_message_page(tab *t, const char *fmt, ...) {
     char buf[1024];
     va_list ap;
@@ -1670,7 +1696,11 @@ static void notify_export(tab *t, const char *title, const char *message, int fa
 static void notify_export_done(tab *t, const job *j) {
     char took[32], rows[40], where[1024], msg[2048];
     export_format_duration(took, sizeof took, j->seconds);
-    export_tilde_path(where, sizeof where, j->path, getenv("HOME"));
+#ifdef _WIN32
+    export_tilde_path(where, sizeof where, j->path, NULL); /* no "~" on Windows */
+#else
+    export_tilde_path(where, sizeof where, j->path, plat_home());
+#endif
     if (j->kind == JOB_EXPORT) {
         export_format_count(rows, sizeof rows, j->rows);
         snprintf(msg, sizeof msg, "Export finished in %s - %s row%s of %s, saved to %s.",
@@ -2262,7 +2292,7 @@ static void on_run_menu(tab *t) {
         return;
     }
     if (t->mode == MODE_STRUCTURE) { /* the editor is hidden: don't run it unseen */
-        set_status(t, "Switch to Normal to run SQL (\xE2\x8C\x98\xE2\x86\xA9 runs the editor there).");
+        set_status(t, "Switch to Normal to run SQL (" KEY_RUN " runs the editor there).");
         return;
     }
     char *sql = uiMultilineEntryText(t->editor);
@@ -2284,7 +2314,7 @@ static void on_run(uiButton *b, void *data) {
 
 static const char AI_KEY_MESSAGE[] =
     "Paste your Anthropic API key (from console.anthropic.com). It is saved in "
-    "sqlc's settings folder (~/Library/Application Support/sqlc), readable only by you.\n\n"
+    "sqlc's settings folder (" SETTINGS_DIR "), readable only by you.\n\n"
     "When you ask Claude, sqlc sends your request, the server version and the current "
     "database's table and column names, types and keys to the Claude API. Row data is "
     "never sent.";
@@ -2625,6 +2655,13 @@ static void on_export_db_menu(uiMenuItem *m, uiWindow *w, void *data) {
     (void)m; (void)w; (void)data;
     tab *t = cur_tab();
     export_database_flow(t);
+}
+
+/* Typing in the sidebar's search field: filter the list we have (no reload). */
+static void on_side_search(uiEntry *e, void *data) {
+    (void)e; tab *t = data;
+    rebuild_sidebar(t);
+    if (t->refreshing && t->side_table) sqlc_table_set_enabled(t->side_table, 0);
 }
 
 static void on_hide_views(uiCheckbox *c, void *data) {
@@ -3030,7 +3067,7 @@ static void delete_selected_rows(tab *t) {
     if (!rows) return;
     if (nsaved == 0 && !drop_new) {
         free(rows);
-        set_status(t, "Select the rows to delete first (\xE2\x8C\x98-click or \xE2\x87\xA7-click selects several).");
+        set_status(t, "Select the rows to delete first (" KEY_MULTI_SELECT " selects several).");
         return;
     }
     for (size_t i = 1; i < nsaved; i++) /* ascending, for removing them later */
@@ -3174,13 +3211,87 @@ static void rows_done(tab *t, job *j) {
     }
 }
 
+/* ---- copying ---- */
+
+/* Copy Value: one cell, NULL as "NULL". */
+static void copy_cell_value(tab *t, const db_set *set, int row, int col) {
+    if (row < 0 || (size_t)row >= set->nrows || col < 0 || (unsigned)col >= set->ncols) return;
+    const char *v = db_cell(set, (size_t)row, (unsigned)col);
+    sqlc_copy_to_clipboard(v ? v : "NULL");
+    set_status(t, "Copied the value to the clipboard.");
+}
+
+/* Copy Rows: the grid's selected rows, top to bottom, tab-separated (pastes
+ * into a spreadsheet as cells), with a line of column names if headers. */
+static void copy_selected_rows(tab *t, uiTable *grid, const db_set *set, int headers) {
+    uiTableSelection *sel = uiTableGetSelection(grid);
+    size_t n = sel ? (size_t)sel->NumRows : 0;
+    size_t *rows = malloc((n ? n : 1) * sizeof *rows);
+    size_t k = 0;
+    for (size_t i = 0; rows && i < n; i++)
+        if (sel->Rows[i] >= 0 && (size_t)sel->Rows[i] < set->nrows) rows[k++] = (size_t)sel->Rows[i];
+    if (sel) uiFreeTableSelection(sel);
+    if (!rows) { set_status(t, "Out of memory: nothing was copied."); return; }
+    if (k == 0) {
+        free(rows);
+        set_status(t, "Select the rows to copy first (" KEY_MULTI_SELECT " selects several).");
+        return;
+    }
+    k = grid_copy_sort_rows(rows, k);
+    char *text = grid_copy_tsv(set, rows, k, headers);
+    free(rows);
+    if (!text) { set_status(t, "Out of memory: nothing was copied."); return; }
+    sqlc_copy_to_clipboard(text);
+    free(text);
+    set_status(t, "Copied %zu row%s%s to the clipboard.", k, k == 1 ? "" : "s",
+               headers ? " with headers" : "");
+}
+
+/* A query's rows that can't be edited: only the copy items of the cell menu. */
+static unsigned on_result_menu_open(int row, int col, void *data) {
+    set_model *sm = data;
+    if (row < 0 || (size_t)row >= sm->set->nrows) return 0;
+    unsigned items = GRID_MENU_BIT(GRID_MENU_COPY_ROWS) | GRID_MENU_BIT(GRID_MENU_COPY_ROWS_HEADERS);
+    if (col >= 0 && (unsigned)col < sm->set->ncols) items |= GRID_MENU_BIT(GRID_MENU_COPY);
+    return items;
+}
+
+static void on_result_menu_action(grid_menu_item item, int row, int col, void *data) {
+    set_model *sm = data;
+    if (!sm->grid || !sm->owner) return;
+    if (item == GRID_MENU_COPY) copy_cell_value(sm->owner, sm->set, row, col);
+    else if (item == GRID_MENU_COPY_ROWS || item == GRID_MENU_COPY_ROWS_HEADERS)
+        copy_selected_rows(sm->owner, sm->grid, sm->set, item == GRID_MENU_COPY_ROWS_HEADERS);
+}
+
+static void on_result_copy(void *data) {
+    set_model *sm = data;
+    if (sm->grid && sm->owner) copy_selected_rows(sm->owner, sm->grid, sm->set, 0);
+}
+
+/* The grid of a result that can't be edited: rows selectable and copyable. */
+static uiControl *readonly_grid(tab *t, set_model *sm) {
+    uiTable *grid = new_grid(sm);
+    uiTableSetSelectionMode(grid, uiTableSelectionModeZeroOrMany);
+    sm->grid = grid;
+    sm->owner = t;
+    grid_edit_callbacks cb = {
+        .menu_open = on_result_menu_open,
+        .menu_action = on_result_menu_action,
+        .copy = on_result_copy,
+        .data = sm,
+    };
+    sqlc_grid_enable_editing(grid, &cb);
+    return uiControl(grid);
+}
+
 /* ---- cell context menu ---- */
 
 static unsigned on_cell_menu_open(int row, int col, void *data) {
     tab *t = data;
     grid_edit_state *e = &t->edit;
     if (!e->grid || row < 0 || (size_t)row >= e->set->nrows) return 0;
-    unsigned items = 0;
+    unsigned items = GRID_MENU_BIT(GRID_MENU_COPY_ROWS) | GRID_MENU_BIT(GRID_MENU_COPY_ROWS_HEADERS);
     if (col >= 0) items |= GRID_MENU_BIT(GRID_MENU_COPY);
     if (!e->readonly && !t->busy) {
         items |= GRID_MENU_BIT(GRID_MENU_DELETE_ROWS);
@@ -3212,19 +3323,24 @@ static void on_cell_menu_action(grid_menu_item item, int row, int col, void *dat
             start_row_update(t, row, col, NULL, "", -1);
         }
         break;
-    case GRID_MENU_COPY: {
-        if (col < 0 || (unsigned)col >= e->set->ncols) break;
-        const char *v = db_cell(e->set, (size_t)row, (unsigned)col);
-        sqlc_copy_to_clipboard(v ? v : "NULL");
-        set_status(t, "Copied the value to the clipboard.");
+    case GRID_MENU_COPY:
+        copy_cell_value(t, e->set, row, col);
         break;
-    }
+    case GRID_MENU_COPY_ROWS:
+    case GRID_MENU_COPY_ROWS_HEADERS:
+        copy_selected_rows(t, e->grid, e->set, item == GRID_MENU_COPY_ROWS_HEADERS);
+        break;
     case GRID_MENU_DELETE_ROWS:
         delete_selected_rows(t);
         break;
     default:
         break;
     }
+}
+
+static void on_cell_copy(void *data) {
+    tab *t = data;
+    if (t->edit.grid) copy_selected_rows(t, t->edit.grid, t->edit.set, 0);
 }
 
 /* ---- the page: grid + toolbar ---- */
@@ -3286,6 +3402,7 @@ static uiControl *editable_page(tab *t, set_model *sm, const db_outcome *meta,
         .cancelled = on_cell_cancelled,
         .menu_open = on_cell_menu_open,
         .menu_action = on_cell_menu_action,
+        .copy = on_cell_copy,
         .data = t,
     };
     sqlc_grid_enable_editing(grid, &cb);
@@ -3606,6 +3723,7 @@ static void on_disconnect(uiButton *b, void *data) {
     db_outcome_free(&t->tables_raw);
     t->tables_loaded = 0;
     uiButtonSetText(t->load_tables_btn, "Load tables");
+    uiEntrySetText(t->side_search, ""); /* no OnChanged: rebuilt just below */
     rebuild_sidebar_keeping(t, NULL, 0);
     browse_forget(t);
     free(t->pending_browse);
@@ -4443,15 +4561,38 @@ static int on_should_quit(void *data) {
 
 /* ---------- layout ---------- */
 
-/* The libui menus (File, AI); New Tab / Close Tab, Edit and Query are added
- * by sqlc_install_menus once the window exists. Menu items act on the tab
- * in front. */
+#ifdef _WIN32
+/* libui can't add menus once the window exists on Windows, so New Tab,
+ * Close Tab and Query > Run are plain libui items here; their shortcuts
+ * come from sqlc_install_menus (menu_win.c). */
+static void menu_run(void);
+static void menu_new_tab(void);
+static void menu_close_tab(void);
+static void on_new_tab_item(uiMenuItem *m, uiWindow *w, void *d) { (void)m; (void)w; (void)d; menu_new_tab(); }
+static void on_close_tab_item(uiMenuItem *m, uiWindow *w, void *d) { (void)m; (void)w; (void)d; menu_close_tab(); }
+static void on_run_item(uiMenuItem *m, uiWindow *w, void *d) { (void)m; (void)w; (void)d; menu_run(); }
+#endif
+
+/* The libui menus (File, AI); on macOS New Tab / Close Tab, Edit and Query
+ * are added by sqlc_install_menus once the window exists. Menu items act
+ * on the tab in front. */
 static void build_menus(void) {
     uiMenu *file = uiNewMenu("File");
+#ifdef _WIN32
+    uiMenuItemOnClicked(uiMenuAppendItem(file, "New Tab\tCtrl+T"), on_new_tab_item, NULL);
+    uiMenuItemOnClicked(uiMenuAppendItem(file, "Close Tab\tCtrl+W"), on_close_tab_item, NULL);
+    uiMenuAppendSeparator(file);
+#endif
     uiMenuItemOnClicked(uiMenuAppendItem(file, "Export\xE2\x80\xA6"), on_export_menu, NULL);
     uiMenuItemOnClicked(uiMenuAppendItem(file, "Export Database\xE2\x80\xA6"), on_export_db_menu, NULL);
-    uiMenuAppendSeparator(file);
+#ifndef _WIN32
+    uiMenuAppendSeparator(file); /* libui adds one before Quit on Windows */
+#endif
     uiMenuAppendQuitItem(file);
+#ifdef _WIN32
+    uiMenu *query = uiNewMenu("Query");
+    uiMenuItemOnClicked(uiMenuAppendItem(query, "Run\tCtrl+Enter"), on_run_item, NULL);
+#endif
     uiMenu *ai = uiNewMenu("AI");
     uiMenuItemOnClicked(uiMenuAppendItem(ai, "Ask Claude"), on_ask_claude_menu, NULL);
     uiMenuAppendSeparator(ai);
@@ -4492,7 +4633,7 @@ static void build_tab_page(tab *t) {
     t->user = uiNewEntry();
     t->pass = uiNewPasswordEntry();
     t->db   = uiNewEntry();
-    const char *login = getenv("USER");
+    const char *login = getenv(LOGIN_ENV);
     if (login) uiEntrySetText(t->user, login);
     t->remember_pw = uiNewCheckbox("Remember password");
     uiCheckboxSetChecked(t->remember_pw, 1);
@@ -4547,8 +4688,11 @@ static void build_tab_page(tab *t) {
     uiBoxAppend(center, uiControl(form_col), 1);
     uiBoxAppend(center, uiControl(uiNewHorizontalBox()), 1);
 
+    /* Not remembered: a wide list saved once (dragged in a big window)
+     * came back on every launch and squeezed the form to the main pane's
+     * minimum, cutting off its fields. It always starts at 240 points. */
     t->welcome = sqlc_new_sidebar_split(uiControl(t->saved_box), uiControl(center),
-                                         240, 160, "WelcomeListWidth");
+                                         240, 160, NULL);
     uiBoxAppend(root, t->welcome, 1);
 
     /* ----- full layout, once connected ----- */
@@ -4580,6 +4724,9 @@ static void build_tab_page(tab *t) {
     t->export_btn = uiNewButton("Export\xE2\x80\xA6");
     uiButtonOnClicked(t->export_btn, on_export, t);
     uiBoxAppend(t->side_box, uiControl(t->export_btn), 0);
+    t->side_search = uiNewSearchEntry();
+    uiEntryOnChanged(t->side_search, on_side_search, t);
+    uiBoxAppend(t->side_box, uiControl(t->side_search), 0);
     /* spinner + tip while the list loads; before the list, which
      * rebuild_sidebar_keeping replaces as the box's last child */
     t->side_loading = sqlc_new_loading();
@@ -4643,7 +4790,7 @@ static void build_tab_page(tab *t) {
 
     uiBox *run_row = uiNewHorizontalBox();
     uiBoxSetPadded(run_row, 1);
-    t->run_btn = uiNewButton("Run (\xE2\x8C\x98\xE2\x86\xA9)"); /* "Run (⌘↩)" */
+    t->run_btn = uiNewButton("Run (" KEY_RUN ")");
     uiButtonOnClicked(t->run_btn, on_run, t);
     uiBoxAppend(run_row, uiControl(t->run_btn), 0);
     uiBoxAppend(run_row, uiControl(uiNewLabel("Double-click a table to browse it. "
@@ -4661,7 +4808,7 @@ static void build_tab_page(tab *t) {
     uiBoxAppend(ai_box, uiControl(t->ai_task), 1);
     uiBox *ai_row = uiNewHorizontalBox();
     uiBoxSetPadded(ai_row, 1);
-    t->ai_btn = uiNewButton("Ask Claude (\xE2\x8C\x98\xE2\x86\xA9)"); /* "Ask Claude (⌘↩)" */
+    t->ai_btn = uiNewButton("Ask Claude (" KEY_RUN ")");
     uiButtonOnClicked(t->ai_btn, on_ask_claude, t);
     uiBoxAppend(ai_row, uiControl(t->ai_btn), 0);
     uiBoxAppend(ai_row, uiControl(uiNewLabel("The SQL appears in the editor (Normal view); "

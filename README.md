@@ -2,8 +2,9 @@
 
 A small MySQL / MariaDB client written in C, built on
 [MariaDB Connector/C](https://mariadb.com/kb/en/mariadb-connector-c/).
-It comes as a command-line client (`sqlc`) and a simple native macOS GUI
-(`sqlc-gui`, built with [libui-ng](https://github.com/libui-ng/libui-ng)).
+It comes as a command-line client (`sqlc`) and a simple native GUI
+(`sqlc-gui`, built with [libui-ng](https://github.com/libui-ng/libui-ng)) for
+macOS and, as an early version, Windows (see [Windows](#windows)).
 It works with both MariaDB and MySQL servers and runs natively on Apple Silicon.
 
 ## Features
@@ -32,7 +33,10 @@ It works with both MariaDB and MySQL servers and runs natively on Apple Silicon.
 - **Ask Claude**: describe the query you need in plain language and Claude
   writes the SQL into the editor, with an explanation as `--` comments, for you
   to review and run (needs an Anthropic API key)
-- Results grid, with one tab per result set, plus "Query OK" and error pages
+- Results grid, with one tab per result set, plus "Query OK" and error pages;
+  select rows and **copy** them (⌘C, or right-click › **Copy Rows** / **Copy
+  Rows with Headers**) as tab-separated text that pastes into Google Sheets,
+  Excel or Numbers as cells
 - **Normal** / **AI** / **Structure** switch at the top right of the main
   area: Normal is the SQL editor above the results, AI is Ask Claude above the
   same results, and Structure shows the columns (type, null, key, default,
@@ -40,7 +44,8 @@ It works with both MariaDB and MySQL servers and runs natively on Apple Silicon.
   sidebar, with its engine, row estimate and collation; switching keeps the
   query, its results and the selection
 - Sidebar listing the tables in the current database, with a **Load tables** /
-  **Refresh tables** button; drag its right edge to resize it (every launch and new tab starts it at 360 points).
+  **Refresh tables** button and a **search field** that narrows the list to the tables whose
+  name contains what you type; drag its right edge to resize it (every launch and new tab starts it at 360 points).
   Shift-click selects a range of tables, ⌘-click adds or removes one (on a Mac,
   Ctrl-click is a right-click)
 - Double-click a table to browse it, 1000 rows a page (`SELECT * ... ORDER BY <key>
@@ -98,6 +103,58 @@ make compile_flags.txt   # optional: include paths for clangd / your editor
 
 If you cloned without `--recursive`, the Makefile fetches the submodule for you
 (or run `git submodule update --init`).
+
+## Windows
+
+`sqlc-gui.exe` is the same GUI on Windows 10 and 11 (64-bit), with everything
+in [GUI](#gui). The CLI isn't built for Windows. This is an early version,
+not yet tried as widely as the macOS one.
+
+**Download:** each push builds it on GitHub Actions (workflow **Windows GUI**);
+the run's `sqlc-gui-windows-x64` artifact is a zip with `sqlc-gui.exe`, the
+DLLs it needs and MariaDB's authentication plugins (in `plugin`). Unzip it
+anywhere and run `sqlc-gui.exe`; keep the files together.
+
+**Build** in an [MSYS2](https://www.msys2.org) UCRT64 shell:
+
+```sh
+pacman -S make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf \
+          mingw-w64-ucrt-x86_64-libmariadbclient mingw-w64-ucrt-x86_64-curl
+git clone --recursive https://github.com/nikoladubica/sql-client-c.git
+cd sql-client-c
+make windows    # builds ./sqlc-gui.exe
+make win-test   # the unit tests that run on Windows (no database needed)
+```
+
+On macOS or Linux, `make win-check` compiles everything for Windows with
+MinGW-w64 (`brew install mingw-w64`) without linking, as a quick check that a
+change still builds there; `make windows` cross-compiles too, given Windows
+builds of MariaDB Connector/C and libcurl (set `WIN_DEPS_CFLAGS` and
+`WIN_DEPS_LIBS`).
+
+**What's different from macOS:**
+
+| macOS | Windows |
+| --- | --- |
+| ⌘↩ runs the editor (or asks Claude) | Ctrl+Enter; also **Query › Run** |
+| ⌘T / ⌘W, **File › New Tab / Close Tab** | Ctrl+T / Ctrl+W, the same menu items |
+| ⌘-click adds a row or table to the selection | Ctrl-click (Shift-click selects a range on both) |
+| Edit menu (Undo, Cut, Copy, Paste, Select All) | the text fields' own Ctrl+Z / X / C / V / A and right-click menu |
+| ⌘C (Edit › Copy) copies a results grid's selected rows | Ctrl+C in the grid |
+| Settings in `~/Library/Application Support/sqlc` | Settings in `%APPDATA%\sqlc` (the same files: `connections`, `claude-api-key`) |
+| Divider positions in the user defaults | Divider positions in the registry, `HKEY_CURRENT_USER\Software\sqlc` |
+| Spinner while connecting / loading tables | A moving progress bar |
+| Export saved message shows `~/...` | It shows the full path |
+| Export options in an alert, then the save panel | An **Export** dialog with the same options, then **Save As** (it asks before replacing a file) |
+| Calendar popover under a date cell's editor | A month calendar under it; for date and time columns a time field (up / down arrows) below the calendar |
+
+When a long job ends in the background, the taskbar button flashes instead
+of the Dock icon bouncing, with the Windows "asterisk" (or "exclamation" when
+it failed) sound.
+
+The suggested export file name is the table's (or database's) name with the
+characters Windows doesn't allow in file names (`\ / : * ? " < > |`) turned
+into `-`; a name Windows reserves, like `con` or `nul`, gets a leading `_`.
 
 ## GUI
 
@@ -179,6 +236,15 @@ While the table list loads (**Load tables**, **Refresh tables**, or turning
 **Hide views** on or off), the list is dimmed and a spinner with a SQL tip shows
 above it in the sidebar. The tip wraps to as many lines as the sidebar's width
 needs. The list reloaded after each query doesn't show it.
+
+The **search field** above the table list filters it as you type: only the
+tables (and views) whose name contains the text are listed, upper or lower
+case alike (`ord` finds `Orders` and `order_items`); spaces before and after
+the text are ignored, and `%` and `_` are plain characters. Clear the field
+(or press its **x**) to see every table again. The filter stays on when the
+list reloads (after a query, **Refresh tables**, **Hide views**). A selected
+table the filter hides is no longer selected, so with none left **Export…**
+exports the whole database. **Disconnect** clears the field.
 
 The sidebar selects several tables with Shift-click (a range) and ⌘-click
 (add or remove one); Ctrl-click is a right-click on a Mac. The selection is
@@ -321,6 +387,24 @@ disables the filter bar and shows no page bar, since that SQL may have its
 own `LIMIT`. Both are disabled while a query runs, and the filter bar while
 nothing is browsed.
 
+### Copying rows
+
+Every results grid lets you select rows and copy them: click a row,
+Shift-click to select a range, ⌘-click (Ctrl-click on Windows) to add or
+remove one. Then:
+
+- **⌘C** (Edit › Copy; Ctrl+C on Windows) with the grid focused, or
+  right-click › **Copy Row** / **Copy 3 Rows**, copies the selected rows;
+- right-click › **Copy Rows with Headers** puts a line of column names first;
+- right-click › **Copy Value** copies just the clicked cell.
+
+Rows are copied top to bottom as tab-separated text, one line per row, so a
+paste into Google Sheets, Excel or Numbers fills one cell per value. A value
+with a tab, a line break or a `"` is quoted (`"` doubled), so it stays in one
+cell; SQL `NULL` is copied as `NULL`, as the grid shows it. Copy works on every
+grid (also results that can't be edited); with no row selected, the status
+line asks you to select some first.
+
 ### Editing rows
 
 Double-click a table in the sidebar to browse it; its grid can then be edited,
@@ -356,7 +440,8 @@ columns.
   the field (the clock too for date-times), and you can still type the value
   (`2024-1-5` becomes `2024-01-05`, `2024-01-05 9:30` becomes
   `2024-01-05 09:30:00`). For non-text columns, an empty value means `NULL`.
-- Right-click a cell for **Set to NULL**, **Copy Value** and **Delete Row…**.
+- Right-click a cell for **Set to NULL**, **Copy Value**, **Copy Rows** (see
+  [Copying rows](#copying-rows)) and **Delete Row…**.
 - **+** adds a row under the last one: type into its cells (empty ones show
   `(default)` and get the column's default) and press **Return** to `INSERT` it.
   The row is then read back, so auto-increment ids and defaults show up.
@@ -530,12 +615,15 @@ with the same structure / `DROP … IF EXISTS` / data options:
 | --- | --- |
 | `src/db.c`, `src/db.h` | Shared core: run SQL, collect results, views filter |
 | `src/main.c`, `src/complete.c` | CLI and its tab completion |
-| `src/gui.c` | GUI (libui-ng) |
+| `src/gui.c` | GUI (libui-ng), shared by macOS and Windows |
+| `src/platform.c` | The file calls that differ between macOS and Windows: settings folder, UTF-8 paths, replacing a file in one step, temporary files, `getline`, random numbers (no UI) |
+| `src/win/` | The Windows versions of the `*.m` shims in this table, one `*_win.c` per header (Win32 / common controls on libui-ng's Windows API), `win_util.c` (UTF-8 / UTF-16, registry, fonts), `dlg_win.c` (dialogs built in memory: prompts, export options), and `sqlc.rc` / `sqlc.manifest` (common controls 6, DPI awareness, UTF-8 code page) |
 | `src/macos_menu.m` | Native Edit menu and Query › Run (⌘↩), File › New Tab (⌘T) and Close Tab (⌘W), which libui-ng lacks; small control sizes and widths; Return in a text field (the filter bar's value); the end-of-export sound, Dock bounce and alert |
 | `src/splitview.m` | Resizable panes (sidebar, editor / results, columns / indexes): an `NSSplitView` wrapped as a libui control |
 | `src/loading.m` | The loading spinner with a tip under it (connecting, refreshing tables): an `NSProgressIndicator` and a wrapping label wrapped as a libui control |
 | `src/sql_tips.c` | The 50 SQL tips shown while connecting or loading tables, and the no-repeat random pick |
 | `src/tabs.c` | Tab titles and the quit / close-tab list of running jobs (no UI) |
+| `src/sidebar.c` | The sidebar search field's name match (no UI) |
 | `src/tabbar.m` | The window's tab strip: left-aligned tabs with a close button, "+", middle click to close; a custom `NSView` wrapped as a libui control |
 | `src/segmented.m` | The Normal / AI / Structure switch: an `NSSegmentedControl` wrapped as a libui control |
 | `src/export.c` | Streaming SQL / CSV / XML writers, the progress bar's value, time and count formatting, and the temporary file an export is written to (no database code) |
@@ -544,11 +632,13 @@ with the same structure / `DROP … IF EXISTS` / data options:
 | `src/table_menu.m` | Sidebar right-click menu, rename and API-key prompts, confirmations (Cancel / Keep exporting as the default), clipboard |
 | `src/row_edit.c` | Row editing without UI: column kinds, value checks, `UPDATE` / `INSERT` / `DELETE` SQL |
 | `src/browse.c` | Browsing a table without UI: the page's `SELECT` (filter, `ORDER BY` the key, `LIMIT` / `OFFSET`), its key columns, the page bar's label |
-| `src/grid_edit.m` | In-place cell editor for the results grid (text field, calendar popover, cell menu) |
+| `src/grid_edit.m` | In-place cell editor for the results grid (text field, calendar popover, cell menu, ⌘C) |
+| `src/grid_copy.c` | Copy Rows without UI: selected rows as tab-separated text for the clipboard |
 | `src/ai.c` | Ask Claude: request body, Claude API call (libcurl), reply parsing, editor text, destructive-statement check |
 | `src/ai_db.c` | Current database's schema as text for the prompt |
 | `src/json.c` | Small JSON builder and parser used by `ai.c` |
 | `tests/` | Unit tests (`make test`), e.g. `tests/browse_test.c` for `src/browse.c` |
+| `.github/workflows/windows.yml` | Builds `sqlc-gui.exe` with MSYS2, runs `make win-test`, uploads the zip |
 | `third_party/libui-ng` | libui-ng submodule |
 
 ## Development
@@ -559,8 +649,16 @@ ordering and table selection, Ask Claude's request/response handling, comment fo
 destructive-statement check, the row editor's value checks and generated
 SQL, the browse page's `SELECT` (filter operators, escaping, `ORDER BY` the
 key, `OFFSET`), key columns and page labels, the SQL tips' length, format and no-repeat pick, the tab titles and
-running-jobs list (truncation, UTF-8), and which errors mean a lost
-connection (no database or network needed).
+running-jobs list (truncation, UTF-8), the sidebar search's name match, copied rows'
+tab-separated text (quoting, NULL, headers), which errors mean a lost
+connection, and the platform file calls (replacing a file, temporary files,
+`getline`, UTF-8 file names), the export file name made safe for Windows, and
+the date a cell editor's calendar shows for typed text (no database or network needed).
+
+`make win-check` compiles the GUI for Windows without linking, and
+`make win-test` builds and runs the unit tests that work on Windows (platform,
+saved connections, row editing, browse, SQL tips, tabs, sidebar search, copied rows); see
+[Windows](#windows).
 
 `make export-test` exports an edge-case table in every format and checks the
 result: the SQL is re-imported into an empty database and compared with
@@ -605,6 +703,8 @@ and the welcome screen at launch and after **Disconnect**). It expects a databas
   the strip is cut off at the window's right edge (no scrolling or overflow
   menu yet): tabs past it, and **+**, can't be clicked until some are closed
   or the window is widened; ⌘T still opens a new tab.
+- Windows: `make gui-test` and `make export-test` are macOS only, so the
+  Windows GUI is checked by hand.
 - Ask Claude is GUI only (no `sqlc` CLI command yet), and the window is busy
   (Run disabled) until Claude answers; a request can't be cancelled.
 
