@@ -33,7 +33,10 @@ It works with both MariaDB and MySQL servers and runs natively on Apple Silicon.
 - **Ask Claude**: describe the query you need in plain language and Claude
   writes the SQL into the editor, with an explanation as `--` comments, for you
   to review and run (needs an Anthropic API key)
-- Results grid, with one tab per result set, plus "Query OK" and error pages
+- Results grid, with one tab per result set, plus "Query OK" and error pages;
+  select rows and **copy** them (⌘C, or right-click › **Copy Rows** / **Copy
+  Rows with Headers**) as tab-separated text that pastes into Google Sheets,
+  Excel or Numbers as cells
 - **Normal** / **AI** / **Structure** switch at the top right of the main
   area: Normal is the SQL editor above the results, AI is Ask Claude above the
   same results, and Structure shows the columns (type, null, key, default,
@@ -137,6 +140,7 @@ builds of MariaDB Connector/C and libcurl (set `WIN_DEPS_CFLAGS` and
 | ⌘T / ⌘W, **File › New Tab / Close Tab** | Ctrl+T / Ctrl+W, the same menu items |
 | ⌘-click adds a row or table to the selection | Ctrl-click (Shift-click selects a range on both) |
 | Edit menu (Undo, Cut, Copy, Paste, Select All) | the text fields' own Ctrl+Z / X / C / V / A and right-click menu |
+| ⌘C (Edit › Copy) copies a results grid's selected rows | Ctrl+C in the grid |
 | Settings in `~/Library/Application Support/sqlc` | Settings in `%APPDATA%\sqlc` (the same files: `connections`, `claude-api-key`) |
 | Divider positions in the user defaults | Divider positions in the registry, `HKEY_CURRENT_USER\Software\sqlc` |
 | Spinner while connecting / loading tables | A moving progress bar |
@@ -383,6 +387,24 @@ disables the filter bar and shows no page bar, since that SQL may have its
 own `LIMIT`. Both are disabled while a query runs, and the filter bar while
 nothing is browsed.
 
+### Copying rows
+
+Every results grid lets you select rows and copy them: click a row,
+Shift-click to select a range, ⌘-click (Ctrl-click on Windows) to add or
+remove one. Then:
+
+- **⌘C** (Edit › Copy; Ctrl+C on Windows) with the grid focused, or
+  right-click › **Copy Row** / **Copy 3 Rows**, copies the selected rows;
+- right-click › **Copy Rows with Headers** puts a line of column names first;
+- right-click › **Copy Value** copies just the clicked cell.
+
+Rows are copied top to bottom as tab-separated text, one line per row, so a
+paste into Google Sheets, Excel or Numbers fills one cell per value. A value
+with a tab, a line break or a `"` is quoted (`"` doubled), so it stays in one
+cell; SQL `NULL` is copied as `NULL`, as the grid shows it. Copy works on every
+grid (also results that can't be edited); with no row selected, the status
+line asks you to select some first.
+
 ### Editing rows
 
 Double-click a table in the sidebar to browse it; its grid can then be edited,
@@ -418,7 +440,8 @@ columns.
   the field (the clock too for date-times), and you can still type the value
   (`2024-1-5` becomes `2024-01-05`, `2024-01-05 9:30` becomes
   `2024-01-05 09:30:00`). For non-text columns, an empty value means `NULL`.
-- Right-click a cell for **Set to NULL**, **Copy Value** and **Delete Row…**.
+- Right-click a cell for **Set to NULL**, **Copy Value**, **Copy Rows** (see
+  [Copying rows](#copying-rows)) and **Delete Row…**.
 - **+** adds a row under the last one: type into its cells (empty ones show
   `(default)` and get the column's default) and press **Return** to `INSERT` it.
   The row is then read back, so auto-increment ids and defaults show up.
@@ -609,7 +632,8 @@ with the same structure / `DROP … IF EXISTS` / data options:
 | `src/table_menu.m` | Sidebar right-click menu, rename and API-key prompts, confirmations (Cancel / Keep exporting as the default), clipboard |
 | `src/row_edit.c` | Row editing without UI: column kinds, value checks, `UPDATE` / `INSERT` / `DELETE` SQL |
 | `src/browse.c` | Browsing a table without UI: the page's `SELECT` (filter, `ORDER BY` the key, `LIMIT` / `OFFSET`), its key columns, the page bar's label |
-| `src/grid_edit.m` | In-place cell editor for the results grid (text field, calendar popover, cell menu) |
+| `src/grid_edit.m` | In-place cell editor for the results grid (text field, calendar popover, cell menu, ⌘C) |
+| `src/grid_copy.c` | Copy Rows without UI: selected rows as tab-separated text for the clipboard |
 | `src/ai.c` | Ask Claude: request body, Claude API call (libcurl), reply parsing, editor text, destructive-statement check |
 | `src/ai_db.c` | Current database's schema as text for the prompt |
 | `src/json.c` | Small JSON builder and parser used by `ai.c` |
@@ -625,14 +649,15 @@ ordering and table selection, Ask Claude's request/response handling, comment fo
 destructive-statement check, the row editor's value checks and generated
 SQL, the browse page's `SELECT` (filter operators, escaping, `ORDER BY` the
 key, `OFFSET`), key columns and page labels, the SQL tips' length, format and no-repeat pick, the tab titles and
-running-jobs list (truncation, UTF-8), the sidebar search's name match, which errors mean a lost
+running-jobs list (truncation, UTF-8), the sidebar search's name match, copied rows'
+tab-separated text (quoting, NULL, headers), which errors mean a lost
 connection, and the platform file calls (replacing a file, temporary files,
 `getline`, UTF-8 file names), the export file name made safe for Windows, and
 the date a cell editor's calendar shows for typed text (no database or network needed).
 
 `make win-check` compiles the GUI for Windows without linking, and
 `make win-test` builds and runs the unit tests that work on Windows (platform,
-saved connections, row editing, browse, SQL tips, tabs, sidebar search); see
+saved connections, row editing, browse, SQL tips, tabs, sidebar search, copied rows); see
 [Windows](#windows).
 
 `make export-test` exports an edge-case table in every format and checks the

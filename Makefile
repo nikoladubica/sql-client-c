@@ -40,10 +40,10 @@ GUI_BIN := sqlc-gui
 # Portable C shared by the macOS and Windows GUIs.
 GUI_C_SRC := src/gui.c src/db.c src/profiles.c src/export.c src/export_db.c \
            src/ai.c src/ai_db.c src/json.c src/row_edit.c src/sql_tips.c src/tabs.c \
-           src/browse.c src/sidebar.c src/platform.c
+           src/browse.c src/sidebar.c src/platform.c src/grid_copy.c
 GUI_C_HDR := src/db.h src/profiles.h src/export.h src/export_db.h src/ai.h src/ai_db.h \
            src/json.h src/row_edit.h src/sql_tips.h src/tabs.h src/browse.h src/sidebar.h \
-           src/platform.h
+           src/platform.h src/grid_copy.h
 # The AppKit shims (macOS); src/win/ has the Windows versions of the same headers.
 SHIM_HDR := src/macos_menu.h src/splitview.h src/segmented.h src/export_dialog.h \
            src/table_menu.h src/grid_edit.h src/loading.h src/tabbar.h
@@ -140,6 +140,8 @@ win-test:
 	$(WIN_BUILD)/tabs_test.exe
 	$(WIN_CC) $(WIN_TEST_CFLAGS) -o $(WIN_BUILD)/sidebar_test.exe tests/sidebar_test.c src/sidebar.c
 	$(WIN_BUILD)/sidebar_test.exe
+	$(WIN_CC) $(WIN_TEST_CFLAGS) $(WIN_DEPS_CFLAGS) -o $(WIN_BUILD)/grid_copy_test.exe tests/grid_copy_test.c src/grid_copy.c
+	$(WIN_BUILD)/grid_copy_test.exe
 
 win-check: $(WIN_SRC) $(WIN_HDR) $(WIN_LIBUI_LIB) $(WIN_BUILD)/sqlc_rc.o
 	$(WIN_CC) $(WIN_CFLAGS) $(WIN_DEPS_CFLAGS) -Werror -fsyntax-only $(WIN_SRC)
@@ -155,7 +157,7 @@ gui-test: $(GUI_SRC) $(GUI_HDR) $(LIBUI_LIB)
 		$(BUILD)/sqlc-gui-test
 
 # Unit tests: saved-connections file format, export writers, the AI request /
-# response handling, the row-editing SQL, the browse page SQL, the SQL tips and the tab texts (no database or network needed).
+# response handling, the row-editing SQL, the browse page SQL, the SQL tips, the tab texts and the grid's copied rows (no database or network needed).
 TEST_CFLAGS := -std=c11 -Wall -Wextra -g -O0 -D_DARWIN_C_SOURCE -fsanitize=address,undefined -Isrc
 
 test: tests/profiles_test.c src/profiles.c src/profiles.h tests/export_test.c src/export.c src/export.h \
@@ -166,6 +168,7 @@ test: tests/profiles_test.c src/profiles.c src/profiles.h tests/export_test.c sr
       tests/sql_tips_test.c src/sql_tips.c src/sql_tips.h \
       tests/tabs_test.c src/tabs.c src/tabs.h \
       tests/sidebar_test.c src/sidebar.c src/sidebar.h \
+      tests/grid_copy_test.c src/grid_copy.c src/grid_copy.h \
       tests/db_lost_test.c src/db.h
 	@mkdir -p $(BUILD)
 	$(CC) $(TEST_CFLAGS) -o $(BUILD)/platform_test tests/platform_test.c src/platform.c
@@ -186,6 +189,8 @@ test: tests/profiles_test.c src/profiles.c src/profiles.h tests/export_test.c sr
 	$(BUILD)/tabs_test
 	$(CC) $(TEST_CFLAGS) -o $(BUILD)/sidebar_test tests/sidebar_test.c src/sidebar.c
 	$(BUILD)/sidebar_test
+	$(CC) $(TEST_CFLAGS) $(CPPFLAGS) -o $(BUILD)/grid_copy_test tests/grid_copy_test.c src/grid_copy.c
+	$(BUILD)/grid_copy_test
 	$(CC) $(TEST_CFLAGS) $(CPPFLAGS) -o $(BUILD)/db_lost_test tests/db_lost_test.c
 	$(BUILD)/db_lost_test
 

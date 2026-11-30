@@ -55,6 +55,7 @@
 #include "export.h"
 #include "export_db.h"
 #include "export_dialog.h"
+#include "grid_copy.h"
 #include "grid_edit.h"
 #include "loading.h"
 #include "platform.h"
@@ -91,6 +92,9 @@ typedef struct {
     /* an unsaved new row: cells not typed into yet show "(default)" */
     int pending_row;               /* -1 = none */
     const unsigned char *pending_set;
+    /* a read-only query result's grid, hooked up for copying (else NULL) */
+    uiTable *grid;
+    struct tab *owner;
 } set_model;
 
 static int m_num_columns(uiTableModelHandler *mh, uiTableModel *m) {
@@ -562,6 +566,8 @@ static void clear_edit_state(tab *t) {
 
 static void clear_results(tab *t) {
     clear_edit_state(t);
+    for (size_t i = 0; i < t->nmodels; i++) /* read-only grids: before they go away */
+        if (t->models[i] && t->models[i]->grid) sqlc_grid_detach(t->models[i]->grid);
     if (t->results) {
         uiBoxDelete(t->results_box, 0);
         uiControlDestroy(t->results); /* destroys the grids first ... */
@@ -588,6 +594,7 @@ static uiControl *message_page(const char *text) {
 
 static uiControl *editable_page(tab *t, set_model *sm, const db_outcome *meta,
                                const char *table, const char *query);
+static uiControl *readonly_grid(tab *t, set_model *sm);
 
 /* Takes ownership of out. meta: the columns of `table` (see
  * fetch_table_meta), to make its grid editable; NULL for other results.
@@ -615,7 +622,7 @@ static void show_outcome(tab *t, db_outcome *out, const db_outcome *meta,
             t->models[t->nmodels++] = sm;
             int editable = meta && table && t->shown.nsets == 1 && !t->shown.error;
             pages[p] = editable ? editable_page(t, sm, meta, table, query)
-                                : uiControl(new_grid(sm));
+                                : readonly_grid(t, sm);
         } else {
             char msg[128];
             snprintf(msg, sizeof msg, "Query OK, %llu row%s affected",
@@ -3204,13 +3211,87 @@ static void rows_done(tab *t, job *j) {
     }
 }
 
+/* ---- copying ---- */
+
+/* Copy Value: one cell, NULL as "NULL". */
+static void copy_cell_value(tab *t, const db_set *set, int row, int col) {
+    if (row < 0 || (size_t)row >= set->nrows || col < 0 || (unsigned)col >= set->ncols) return;
+    const char *v = db_cell(set, (size_t)row, (unsigned)col);
+    sqlc_copy_to_clipboard(v ? v : "NULL");
+    set_status(t, "Copied the value to the clipboard.");
+}
+
+/* Copy Rows: the grid's selected rows, top to bottom, tab-separated (pastes
+ * into a spreadsheet as cells), with a line of column names if headers. */
+static void copy_selected_rows(tab *t, uiTable *grid, const db_set *set, int headers) {
+    uiTableSelection *sel = uiTableGetSelection(grid);
+    size_t n = sel ? (size_t)sel->NumRows : 0;
+    size_t *rows = malloc((n ? n : 1) * sizeof *rows);
+    size_t k = 0;
+    for (size_t i = 0; rows && i < n; i++)
+        if (sel->Rows[i] >= 0 && (size_t)sel->Rows[i] < set->nrows) rows[k++] = (size_t)sel->Rows[i];
+    if (sel) uiFreeTableSelection(sel);
+    if (!rows) { set_status(t, "Out of memory: nothing was copied."); return; }
+    if (k == 0) {
+        free(rows);
+        set_status(t, "Select the rows to copy first (" KEY_MULTI_SELECT " selects several).");
+        return;
+    }
+    k = grid_copy_sort_rows(rows, k);
+    char *text = grid_copy_tsv(set, rows, k, headers);
+    free(rows);
+    if (!text) { set_status(t, "Out of memory: nothing was copied."); return; }
+    sqlc_copy_to_clipboard(text);
+    free(text);
+    set_status(t, "Copied %zu row%s%s to the clipboard.", k, k == 1 ? "" : "s",
+               headers ? " with headers" : "");
+}
+
+/* A query's rows that can't be edited: only the copy items of the cell menu. */
+static unsigned on_result_menu_open(int row, int col, void *data) {
+    set_model *sm = data;
+    if (row < 0 || (size_t)row >= sm->set->nrows) return 0;
+    unsigned items = GRID_MENU_BIT(GRID_MENU_COPY_ROWS) | GRID_MENU_BIT(GRID_MENU_COPY_ROWS_HEADERS);
+    if (col >= 0 && (unsigned)col < sm->set->ncols) items |= GRID_MENU_BIT(GRID_MENU_COPY);
+    return items;
+}
+
+static void on_result_menu_action(grid_menu_item item, int row, int col, void *data) {
+    set_model *sm = data;
+    if (!sm->grid || !sm->owner) return;
+    if (item == GRID_MENU_COPY) copy_cell_value(sm->owner, sm->set, row, col);
+    else if (item == GRID_MENU_COPY_ROWS || item == GRID_MENU_COPY_ROWS_HEADERS)
+        copy_selected_rows(sm->owner, sm->grid, sm->set, item == GRID_MENU_COPY_ROWS_HEADERS);
+}
+
+static void on_result_copy(void *data) {
+    set_model *sm = data;
+    if (sm->grid && sm->owner) copy_selected_rows(sm->owner, sm->grid, sm->set, 0);
+}
+
+/* The grid of a result that can't be edited: rows selectable and copyable. */
+static uiControl *readonly_grid(tab *t, set_model *sm) {
+    uiTable *grid = new_grid(sm);
+    uiTableSetSelectionMode(grid, uiTableSelectionModeZeroOrMany);
+    sm->grid = grid;
+    sm->owner = t;
+    grid_edit_callbacks cb = {
+        .menu_open = on_result_menu_open,
+        .menu_action = on_result_menu_action,
+        .copy = on_result_copy,
+        .data = sm,
+    };
+    sqlc_grid_enable_editing(grid, &cb);
+    return uiControl(grid);
+}
+
 /* ---- cell context menu ---- */
 
 static unsigned on_cell_menu_open(int row, int col, void *data) {
     tab *t = data;
     grid_edit_state *e = &t->edit;
     if (!e->grid || row < 0 || (size_t)row >= e->set->nrows) return 0;
-    unsigned items = 0;
+    unsigned items = GRID_MENU_BIT(GRID_MENU_COPY_ROWS) | GRID_MENU_BIT(GRID_MENU_COPY_ROWS_HEADERS);
     if (col >= 0) items |= GRID_MENU_BIT(GRID_MENU_COPY);
     if (!e->readonly && !t->busy) {
         items |= GRID_MENU_BIT(GRID_MENU_DELETE_ROWS);
@@ -3242,19 +3323,24 @@ static void on_cell_menu_action(grid_menu_item item, int row, int col, void *dat
             start_row_update(t, row, col, NULL, "", -1);
         }
         break;
-    case GRID_MENU_COPY: {
-        if (col < 0 || (unsigned)col >= e->set->ncols) break;
-        const char *v = db_cell(e->set, (size_t)row, (unsigned)col);
-        sqlc_copy_to_clipboard(v ? v : "NULL");
-        set_status(t, "Copied the value to the clipboard.");
+    case GRID_MENU_COPY:
+        copy_cell_value(t, e->set, row, col);
         break;
-    }
+    case GRID_MENU_COPY_ROWS:
+    case GRID_MENU_COPY_ROWS_HEADERS:
+        copy_selected_rows(t, e->grid, e->set, item == GRID_MENU_COPY_ROWS_HEADERS);
+        break;
     case GRID_MENU_DELETE_ROWS:
         delete_selected_rows(t);
         break;
     default:
         break;
     }
+}
+
+static void on_cell_copy(void *data) {
+    tab *t = data;
+    if (t->edit.grid) copy_selected_rows(t, t->edit.grid, t->edit.set, 0);
 }
 
 /* ---- the page: grid + toolbar ---- */
@@ -3316,6 +3402,7 @@ static uiControl *editable_page(tab *t, set_model *sm, const db_outcome *meta,
         .cancelled = on_cell_cancelled,
         .menu_open = on_cell_menu_open,
         .menu_action = on_cell_menu_action,
+        .copy = on_cell_copy,
         .data = t,
     };
     sqlc_grid_enable_editing(grid, &cb);

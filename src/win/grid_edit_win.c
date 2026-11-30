@@ -44,7 +44,7 @@ static void unref(grid_editor *e) {
 
 /* ---------- queued callbacks ---------- */
 
-typedef enum { CALL_DOUBLE, CALL_COMMIT, CALL_CANCEL, CALL_MENU } call_kind;
+typedef enum { CALL_DOUBLE, CALL_COMMIT, CALL_CANCEL, CALL_MENU, CALL_COPY } call_kind;
 
 typedef struct {
     grid_editor *e;
@@ -65,6 +65,7 @@ static void run_call(void *p) {
         case CALL_COMMIT: if (cb->committed) cb->committed(q->row, q->col, q->text, q->how, cb->data); break;
         case CALL_CANCEL: if (cb->cancelled) cb->cancelled(q->row, q->col, cb->data); break;
         case CALL_MENU: if (cb->menu_action) cb->menu_action(q->item, q->row, q->col, cb->data); break;
+        case CALL_COPY: if (cb->copy) cb->copy(cb->data); break;
         }
     }
     free(q->text);
@@ -396,7 +397,11 @@ static void show_menu(grid_editor *e, POINT screen, int row, int col) {
     WCHAR del[64];
     if (nsel > 1) wsprintfW(del, L"Delete %d Rows\x2026", nsel);
     else lstrcpyW(del, L"Delete Row\x2026");
-    const WCHAR *titles[GRID_MENU_COUNT] = { L"Edit Cell", L"Set to NULL", L"Copy Value", del };
+    WCHAR rows[64], rowsh[64];
+    if (nsel > 1) wsprintfW(rows, L"Copy %d Rows", nsel);
+    else lstrcpyW(rows, L"Copy Row");
+    wsprintfW(rowsh, L"%s with Headers", rows);
+    const WCHAR *titles[GRID_MENU_COUNT] = { L"Edit Cell", L"Set to NULL", L"Copy Value", rows, rowsh, del };
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     for (int i = 0; i < GRID_MENU_COUNT; i++) {
@@ -423,6 +428,15 @@ static LRESULT CALLBACK grid_proc(HWND lv, UINT msg, WPARAM wp, LPARAM lp, UINT_
         if (row >= 0 && col >= 0 && e->cb.double_clicked) queue(e, CALL_DOUBLE, row, col, NULL, 0, 0);
         return r;
     }
+    case WM_KEYDOWN: /* Ctrl+C with the list focused (the editor field has its own) */
+        if (wp == 'C' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0) {
+            if (e->cb.copy) queue(e, CALL_COPY, -1, -1, NULL, 0, 0);
+            return 0;
+        }
+        break;
+    case WM_CHAR:
+        if (wp == 3) return 0; /* the Ctrl+C character: no beep */
+        break;
     case WM_CONTEXTMENU: {
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         int row, col = 0;

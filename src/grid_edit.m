@@ -257,7 +257,10 @@ static NSDate *parse_date(NSString *s) {
     NSUInteger nsel = [[tv selectedRowIndexes] count];
     NSString *del = nsel > 1 ? [NSString stringWithFormat:@"Delete %lu Rows…", (unsigned long)nsel]
                              : @"Delete Row…";
-    NSString *titles[GRID_MENU_COUNT] = { @"Edit Cell", @"Set to NULL", @"Copy Value", del };
+    NSString *rows = nsel > 1 ? [NSString stringWithFormat:@"Copy %lu Rows", (unsigned long)nsel]
+                              : @"Copy Row";
+    NSString *rowsh = [rows stringByAppendingString:@" with Headers"];
+    NSString *titles[GRID_MENU_COUNT] = { @"Edit Cell", @"Set to NULL", @"Copy Value", rows, rowsh, del };
     for (int i = 0; i < GRID_MENU_COUNT; i++) {
         if (i == GRID_MENU_COPY || i == GRID_MENU_DELETE_ROWS) [menu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:titles[i] action:@selector(chosen:) keyEquivalent:@""];
@@ -267,6 +270,16 @@ static NSDate *parse_date(NSString *s) {
         [menu addItem:item];
         [item release];
     }
+}
+
+/* Edit › Copy / Cmd-C with the table focused (see table_copy). */
+- (void)copyRows {
+    if (dead || !cb.copy) { NSBeep(); return; }
+    [self retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!dead && cb.copy) cb.copy(cb.data);
+        [self release];
+    });
 }
 
 - (void)chosen:(NSMenuItem *)item {
@@ -293,9 +306,25 @@ static SqlcGridEditor *editor_of(uiTable *t) {
     return tv ? objc_getAssociatedObject(tv, &editor_key) : nil;
 }
 
+/* copy: for libui's table class, which has none, so the Edit menu's Copy
+ * reaches the grid's editor while the table is the first responder (an
+ * open cell editor's text field takes Copy first). Tables without an
+ * editor (the sidebar) just beep. */
+static void table_copy(id self, SEL cmd, id sender) {
+    (void)cmd; (void)sender;
+    SqlcGridEditor *e = objc_getAssociatedObject(self, &editor_key);
+    if (e) [e copyRows];
+    else NSBeep();
+}
+
 void sqlc_grid_enable_editing(uiTable *t, const grid_edit_callbacks *cb) {
     NSTableView *tv = table_view(t);
     if (!tv) return;
+    static BOOL copy_added;
+    if (!copy_added) { /* adds to libui's NSTableView subclass, overriding nothing of ours */
+        class_addMethod([tv class], @selector(copy:), (IMP)table_copy, "v@:@");
+        copy_added = YES;
+    }
     SqlcGridEditor *e = [SqlcGridEditor new];
     e->tv = tv;
     e->cb = *cb;

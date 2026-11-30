@@ -11,7 +11,10 @@
  *   calendar below it. Typing and the calendar stay in sync.
  * - Return / Tab / Shift-Tab / clicking elsewhere end the edit and report
  *   the text; Escape cancels
- * - a right-click menu on cells (Edit, Set to NULL, Copy, Delete rows)
+ * - a right-click menu on cells (Edit, Set to NULL, Copy Value, Copy Rows,
+ *   Copy Rows with Headers, Delete rows)
+ * - Copy (Edit menu / Cmd-C on a Mac, Ctrl+C on Windows) while the table has
+ *   the focus reports `copy`
  *
  * All callbacks run on the main thread after the event that caused them has
  * finished, so they may start jobs, show dialogs or reopen the editor.
@@ -37,7 +40,9 @@ typedef enum {
 typedef enum {
     GRID_MENU_EDIT,
     GRID_MENU_SET_NULL,
-    GRID_MENU_COPY,
+    GRID_MENU_COPY,             /* the clicked cell's value */
+    GRID_MENU_COPY_ROWS,        /* the selected rows, tab-separated */
+    GRID_MENU_COPY_ROWS_HEADERS,
     GRID_MENU_DELETE_ROWS,
     GRID_MENU_COUNT
 } grid_menu_item;
@@ -51,10 +56,13 @@ typedef struct {
     /* right-click on (row, col): return the GRID_MENU_BIT()s to enable, 0 = no menu */
     unsigned (*menu_open)(int row, int col, void *data);
     void (*menu_action)(grid_menu_item item, int row, int col, void *data);
+    /* Copy with the table focused (and no editor open); may be NULL */
+    void (*copy)(void *data);
     void *data;
 } grid_edit_callbacks;
 
-/* Hook a table up for editing (lives as long as the table). */
+/* Hook a table up for editing (lives as long as the table). A read-only
+ * grid passes only menu_open / menu_action / copy. */
 void sqlc_grid_enable_editing(uiTable *t, const grid_edit_callbacks *cb);
 
 /* Open the editor on a cell (scrolling to it), selecting `text`.
