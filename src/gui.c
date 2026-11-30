@@ -4688,8 +4688,11 @@ static void build_tab_page(tab *t) {
     uiBoxAppend(center, uiControl(form_col), 1);
     uiBoxAppend(center, uiControl(uiNewHorizontalBox()), 1);
 
+    /* Not remembered: a wide list saved once (dragged in a big window)
+     * came back on every launch and squeezed the form to the main pane's
+     * minimum, cutting off its fields. It always starts at 240 points. */
     t->welcome = sqlc_new_sidebar_split(uiControl(t->saved_box), uiControl(center),
-                                         240, 160, "WelcomeListWidth");
+                                         240, 160, NULL);
     uiBoxAppend(root, t->welcome, 1);
 
     /* ----- full layout, once connected ----- */
